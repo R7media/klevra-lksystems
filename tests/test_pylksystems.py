@@ -1482,6 +1482,27 @@ class TestNovaCachePlatform:
             BASE_URL + "control/cubic/secure/c-1/valve/close"
         )
 
+    def test_control_stays_on_link2_until_a_nova_path_is_known(self, manager):
+        """No nova control path is guessed: with NOVA_CONTROL_PATHS empty,
+        valve commands go to link2 even in nova mode."""
+        manager.use_nova = True
+        assert manager.NOVA_CONTROL_PATHS == {}
+        assert manager._url("control/cubic/secure/c-1/valve/close") == (
+            BASE_URL + "control/cubic/secure/c-1/valve/close"
+        )
+
+    def test_a_known_nova_control_path_is_used_only_in_nova_mode(self, manager, monkeypatch):
+        monkeypatch.setattr(
+            type(manager), "NOVA_CONTROL_PATHS", {"control/cubic/secure/": "x/"}
+        )
+        endpoint = "control/cubic/secure/c-1/valve/close"
+        assert manager._url(endpoint) == BASE_URL + endpoint
+        manager.use_nova = True
+        assert manager._url(endpoint) == manager.NOVA_CONTROL_URL + "x/c-1/valve/close"
+        assert manager._url("control/cubic/c-1/acknowledge-alarm") == (
+            BASE_URL + "control/cubic/c-1/acknowledge-alarm"
+        )
+
     async def test_empty_link2_structure_moves_to_nova(self, manager):
         manager.userid = "user-123"
         api_response = [{"realestateId": "re-1", "cacheUpdated": 111}]

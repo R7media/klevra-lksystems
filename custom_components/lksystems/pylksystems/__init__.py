@@ -269,6 +269,16 @@ class LKSystemsManager:
         "https://lk-cache-service-nova-production-fqa8abb6hmfbbtew"
         ".swedencentral-01.azurewebsites.net/"
     )
+    # The MyLK app sends valve commands for accounts on the new platform to
+    # a separate device-control service (host seen in a capture, 19.12.2026).
+    # Its paths and request bodies are not known yet, so NOVA_CONTROL_PATHS
+    # is empty and control requests stay on link2 - an entry is added only
+    # from a real capture: link2 control path prefix -> path on this host.
+    NOVA_CONTROL_URL = (
+        "https://lk-device-control-service-nova-production-gad6c3acaxgjehb9"
+        ".swedencentral-01.azurewebsites.net/"
+    )
+    NOVA_CONTROL_PATHS: dict[str, str] = {}
 
     def __init__(self, username, password) -> None:
         """Initialize the LK systems manager."""
@@ -353,6 +363,10 @@ class LKSystemsManager:
         control requests stay on link2."""
         if self.use_nova and endpoint.startswith("service/"):
             return self.NOVA_CACHE_URL + endpoint[len("service/"):]
+        if self.use_nova and endpoint.startswith("control/"):
+            for link2_prefix, nova_prefix in self.NOVA_CONTROL_PATHS.items():
+                if endpoint.startswith(link2_prefix):
+                    return self.NOVA_CONTROL_URL + nova_prefix + endpoint[len(link2_prefix):]
         return self.BASE_URL + endpoint
 
     async def _log_and_sleep(self, delay: float, message: str, *args) -> None:
