@@ -9,12 +9,14 @@ unavailable, without having to check the notification drawer or Logbook.
 from __future__ import annotations
 
 import asyncio
+import time
 from unittest.mock import patch
 
 from homeassistant.const import EntityCategory
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
+from custom_components.lksystems.binary_sensor import NOT_REPORTING_AFTER
 from custom_components.lksystems.const import DOMAIN
 from custom_components.lksystems.threshold_writes import LKThresholdWriteCoordinator
 
@@ -247,3 +249,109 @@ class TestActuatorBinarySensors:
         await hass.async_block_till_done()
 
         assert hass.states.get(sensor_id).state == "on"
+
+
+def _not_reporting_unique_id(device_identity: str) -> str:
+    return f"LkUid_notReporting_{device_identity}"
+
+
+def _cubic_measurement(manager) -> dict:
+    return manager.cubic_measurements_by_device.get(
+        CUBIC_IDENTITY, manager.cubic_measurement_data
+    )
+
+
+def _last_report_seconds_ago(manager, seconds: int) -> None:
+    _cubic_measurement(manager)["lastStatus"] = int(time.time()) - seconds
+
+
+class TestNotReportingBinarySensor:
+    """On once the device's own last report to LK's cloud (lastStatus) is
+    older than NOT_REPORTING_AFTER - LK's cloud keeps serving the last
+    cached reading successfully long after the device itself went quiet,
+    so a successful poll alone says nothing about the device."""
+
+    async def test_is_off_while_the_device_reports(self, hass, fake_manager):
+        _last_report_seconds_ago(fake_manager, 60)
+
+        await setup_entry(hass, fake_manager)
+
+        state = hass.states.get(
+            entity_id(hass, "binary_sensor", _not_reporting_unique_id(CUBIC_IDENTITY))
+        )
+        assert state.state == "off"
+
+    async def test_is_on_once_the_last_report_is_older_than_the_threshold(
+        self, hass, fake_manager
+    ):
+        _last_report_seconds_ago(
+            fake_manager, int(NOT_REPORTING_AFTER.total_seconds()) + 60
+        )
+
+        await setup_entry(hass, fake_manager)
+
+        state = hass.states.get(
+            entity_id(hass, "binary_sensor", _not_reporting_unique_id(CUBIC_IDENTITY))
+        )
+        assert state.state == "on"
+
+    async def test_stays_off_just_below_the_threshold(self, hass, fake_manager):
+        _last_report_seconds_ago(
+            fake_manager, int(NOT_REPORTING_AFTER.total_seconds()) - 60
+        )
+
+        await setup_entry(hass, fake_manager)
+
+        state = hass.states.get(
+            entity_id(hass, "binary_sensor", _not_reporting_unique_id(CUBIC_IDENTITY))
+        )
+        assert state.state == "off"
+
+    async def test_is_unknown_when_the_device_never_reported_a_time(
+        self, hass, fake_manager
+    ):
+        """A missing lastStatus is not evidence the device is fine."""
+        del _cubic_measurement(fake_manager)["lastStatus"]
+
+        await setup_entry(hass, fake_manager)
+
+        state = hass.states.get(
+            entity_id(hass, "binary_sensor", _not_reporting_unique_id(CUBIC_IDENTITY))
+        )
+        assert state.state == "unknown"
+
+    async def test_turns_on_when_a_later_poll_shows_the_device_went_quiet(
+        self, hass, fake_manager
+    ):
+        entry = await setup_entry(hass, fake_manager)
+        coordinator = hass.data[DOMAIN][entry.entry_id]
+        not_reporting_entity_id = entity_id(
+            hass, "binary_sensor", _not_reporting_unique_id(CUBIC_IDENTITY)
+        )
+        assert hass.states.get(not_reporting_entity_id).state == "off"
+
+        _last_report_seconds_ago(
+            fake_manager, int(NOT_REPORTING_AFTER.total_seconds()) + 60
+        )
+        with patch_all_managers(fake_manager):
+            await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert hass.states.get(not_reporting_entity_id).state == "on"
+
+    async def test_is_a_problem_sensor_on_the_cubic_secure_device(
+        self, hass, fake_manager
+    ):
+        await setup_entry(hass, fake_manager)
+        not_reporting_entity_id = entity_id(
+            hass, "binary_sensor", _not_reporting_unique_id(CUBIC_IDENTITY)
+        )
+
+        device = dr.async_get(hass).async_get_device(
+            identifiers={(DOMAIN, CUBIC_IDENTITY)}
+        )
+        registry_entry = er.async_get(hass).async_get(not_reporting_entity_id)
+        state = hass.states.get(not_reporting_entity_id)
+
+        assert registry_entry.device_id == device.id
+        assert state.attributes["device_class"] == "problem"

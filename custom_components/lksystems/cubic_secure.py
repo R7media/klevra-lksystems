@@ -9,6 +9,7 @@ incrementally, one function at a time as each is next touched in
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from .const import CUBIC_SECURE_LEAK_STATES_WITHOUT_ALARM, CUBIC_SECURE_VALVE_STATE_CLOSED
@@ -40,3 +41,18 @@ def cubic_secure_alarm_awaits_acknowledgement(
         and leak_state is not None
         and leak_state.lower() not in CUBIC_SECURE_LEAK_STATES_WITHOUT_ALARM
     )
+
+
+def cubic_secure_last_device_report(
+    coordinator: LKSystemCoordinator, device_identity: str
+) -> datetime | None:
+    """When this device itself last reported to LK's cloud (lastStatus,
+    epoch seconds), as of the last poll - or None if it wasn't reported."""
+    device = coordinator.data.get("cubic_devices", {}).get(device_identity, {})
+    last_status = (device.get("last_measurement") or {}).get("lastStatus")
+    if last_status is None:
+        return None
+    try:
+        return datetime.fromtimestamp(float(last_status), tz=UTC)
+    except (TypeError, ValueError, OverflowError):
+        return None
