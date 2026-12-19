@@ -1466,6 +1466,7 @@ class TestRateLimitCooldownRemaining:
 NOVA_URL = pylksystems.LKSystemsManager.NOVA_CACHE_URL
 STRUCTURE = "service/users/user/user-123/structure/1"
 NOVA_STRUCTURE = NOVA_URL + "users/user/user-123/structure/1"
+NOVA_CONTROL = pylksystems.LKSystemsManager.NOVA_CONTROL_URL
 
 
 class TestNovaCachePlatform:
@@ -1478,30 +1479,55 @@ class TestNovaCachePlatform:
         manager.use_nova = True
         assert manager._url(STRUCTURE) == NOVA_STRUCTURE
         assert manager._url("auth/auth/login") == BASE_URL + "auth/auth/login"
-        assert manager._url("control/cubic/secure/c-1/valve/close") == (
-            BASE_URL + "control/cubic/secure/c-1/valve/close"
-        )
 
-    def test_control_stays_on_link2_until_a_nova_path_is_known(self, manager):
-        """No nova control path is guessed: with NOVA_CONTROL_PATHS empty,
-        valve commands go to link2 even in nova mode."""
-        manager.use_nova = True
-        assert manager.NOVA_CONTROL_PATHS == {}
-        assert manager._url("control/cubic/secure/c-1/valve/close") == (
-            BASE_URL + "control/cubic/secure/c-1/valve/close"
-        )
+    def test_captured_valve_commands_go_to_device_control_in_nova_mode(self, manager):
+        """Captured 19.12.2026: POST cubic/secure/{serial}/valve/open|close on
+        the device-control host, without the "control/" prefix."""
+        for action in ("open", "close"):
+            endpoint = f"control/cubic/secure/c-1/valve/{action}"
+            assert manager._url(endpoint) == BASE_URL + endpoint
+            manager.use_nova = True
+            assert manager._url(endpoint) == NOVA_CONTROL + f"cubic/secure/c-1/valve/{action}"
+            manager.use_nova = False
 
-    def test_a_known_nova_control_path_is_used_only_in_nova_mode(self, manager, monkeypatch):
-        monkeypatch.setattr(
-            type(manager), "NOVA_CONTROL_PATHS", {"control/cubic/secure/": "x/"}
-        )
-        endpoint = "control/cubic/secure/c-1/valve/close"
-        assert manager._url(endpoint) == BASE_URL + endpoint
+    def test_uncaptured_control_requests_stay_on_link2(self, manager):
+        """Only captured paths are routed - nothing is guessed."""
         manager.use_nova = True
-        assert manager._url(endpoint) == manager.NOVA_CONTROL_URL + "x/c-1/valve/close"
-        assert manager._url("control/cubic/c-1/acknowledge-alarm") == (
-            BASE_URL + "control/cubic/c-1/acknowledge-alarm"
-        )
+        for endpoint in (
+            "control/cubic/c-1/acknowledge-alarm",
+            "control/cubic/c-1/disable-leak-detection",
+            "control/cubic/secure/c-1/valve/stop",
+            "control/cubic/secure/c-1/valve/close/extra",
+            "control/cubic/secure/c-1/thresholds",
+        ):
+            assert manager._url(endpoint) == BASE_URL + endpoint, endpoint
+
+    async def test_nova_valve_command_uses_the_cache_token_and_link2_headers(self, manager):
+        """The device-control host takes the same Bearer token nova-cache
+        accepts (the login's access token), api-version 1, the same
+        subscription key and an empty JSON body."""
+        manager.use_nova = True
+        with aioresponses() as m:
+            m.get(NOVA_URL + "cubic/secure/c-1/measurement/0", payload={"x": 1}, status=200)
+            m.post(NOVA_CONTROL + "cubic/secure/c-1/valve/close", status=200)
+            async with manager:
+                await manager.get_cubic_secure_measurement("c-1")
+                assert await manager.cubic_secure_close_valve("c-1") is True
+
+        luku = m.requests[("GET", URL(NOVA_URL + "cubic/secure/c-1/measurement/0"))][0].kwargs
+        komento = m.requests[("POST", URL(NOVA_CONTROL + "cubic/secure/c-1/valve/close"))][0].kwargs
+        assert komento["headers"]["authorization"] == luku["headers"]["authorization"]
+        assert komento["headers"]["authorization"] == f"Bearer {manager.jwt_token}"
+        assert komento["headers"]["api-version"] == "1"
+        assert komento["headers"]["ocp-apim-subscription-key"] == luku["headers"]["ocp-apim-subscription-key"]
+        assert komento["json"] == {}
+
+    async def test_a_refused_nova_valve_command_returns_false(self, manager):
+        manager.use_nova = True
+        with aioresponses() as m:
+            m.post(NOVA_CONTROL + "cubic/secure/c-1/valve/open", status=401)
+            async with manager:
+                assert await manager.cubic_secure_open_valve("c-1") is False
 
     async def test_empty_link2_structure_moves_to_nova(self, manager):
         manager.userid = "user-123"

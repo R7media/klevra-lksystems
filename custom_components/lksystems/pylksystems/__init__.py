@@ -270,15 +270,18 @@ class LKSystemsManager:
         ".swedencentral-01.azurewebsites.net/"
     )
     # The MyLK app sends valve commands for accounts on the new platform to
-    # a separate device-control service (host seen in a capture, 19.12.2026).
-    # Its paths and request bodies are not known yet, so NOVA_CONTROL_PATHS
-    # is empty and control requests stay on link2 - an entry is added only
-    # from a real capture: link2 control path prefix -> path on this host.
+    # a separate device-control service. Only paths seen in a real capture
+    # are routed there (19.12.2026, both answered 200 and moved the valve):
+    #   POST cubic/secure/{serial}/valve/open | valve/close, body {}
+    # - the link2 path without its "control/" prefix, same serial, same
+    # headers (api-version 1, subscription key) and the same Bearer token
+    # nova-cache accepts. Every other control request stays on link2 until
+    # it has been captured too.
     NOVA_CONTROL_URL = (
         "https://lk-device-control-service-nova-production-gad6c3acaxgjehb9"
         ".swedencentral-01.azurewebsites.net/"
     )
-    NOVA_CONTROL_PATHS: dict[str, str] = {}
+    NOVA_CONTROL_VERIFIED = re.compile(r"control/(cubic/secure/[^/]+/valve/(?:open|close))")
 
     def __init__(self, username, password) -> None:
         """Initialize the LK systems manager."""
@@ -359,14 +362,15 @@ class LKSystemsManager:
 
     def _url(self, endpoint: str) -> str:
         """Full URL for endpoint. In nova mode, service API reads go to the
-        new cache service with the "service/" prefix dropped; login and
-        control requests stay on link2."""
+        new cache service with the "service/" prefix dropped, and captured
+        valve commands go to the device-control service; login and every
+        other control request stay on link2."""
         if self.use_nova and endpoint.startswith("service/"):
             return self.NOVA_CACHE_URL + endpoint[len("service/"):]
-        if self.use_nova and endpoint.startswith("control/"):
-            for link2_prefix, nova_prefix in self.NOVA_CONTROL_PATHS.items():
-                if endpoint.startswith(link2_prefix):
-                    return self.NOVA_CONTROL_URL + nova_prefix + endpoint[len(link2_prefix):]
+        if self.use_nova:
+            verified = self.NOVA_CONTROL_VERIFIED.fullmatch(endpoint)
+            if verified:
+                return self.NOVA_CONTROL_URL + verified.group(1)
         return self.BASE_URL + endpoint
 
     async def _log_and_sleep(self, delay: float, message: str, *args) -> None:
