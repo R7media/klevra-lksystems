@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
@@ -13,8 +15,13 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from homeassistant.util import dt as dt_util
+
 from . import CubicSecureEntityMixin, LKSystemCoordinator, cubic_secure_device_identities
+from .cubic_secure import cubic_secure_last_device_report
 from .const import DOMAIN
+
+NOT_REPORTING_AFTER = timedelta(hours=2)
 
 
 async def async_setup_entry(
@@ -24,6 +31,10 @@ async def async_setup_entry(
     coordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities(
         LKRateLimitedBinarySensor(coordinator, device_identity)
+        for device_identity in cubic_secure_device_identities(coordinator)
+    )
+    async_add_entities(
+        LKNotReportingBinarySensor(coordinator, device_identity)
         for device_identity in cubic_secure_device_identities(coordinator)
     )
     async_add_entities(
@@ -74,6 +85,36 @@ class LKRateLimitedBinarySensor(
     def is_on(self) -> bool:
         """Return whether a threshold write is currently blocked."""
         return self._write_coordinator.is_blocked
+
+
+class LKNotReportingBinarySensor(
+    CubicSecureEntityMixin, CoordinatorEntity[LKSystemCoordinator], BinarySensorEntity
+):
+    """Whether the device itself has stopped reporting to LK's cloud.
+
+    A successful poll is no evidence of that: LK's cloud keeps serving the
+    last cached reading long after the device went quiet, so this compares
+    the device's own last report (lastStatus) against NOT_REPORTING_AFTER,
+    re-evaluated on every poll.
+    """
+
+    _attr_name = "Not Reporting"
+    _attr_icon = "mdi:access-point-network-off"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator: LKSystemCoordinator, device_identity: str) -> None:
+        """Initialize the binary sensor."""
+        super().__init__(coordinator)
+        self._device_identity = device_identity
+        self._attr_unique_id = f"LkUid_notReporting_{device_identity}"
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return whether the last device report is too old, or None if unknown."""
+        last_report = cubic_secure_last_device_report(self.coordinator, self._device_identity)
+        if last_report is None:
+            return None
+        return dt_util.utcnow() - last_report > NOT_REPORTING_AFTER
 
 
 class LKActuatorBinarySensor(CoordinatorEntity[LKSystemCoordinator], BinarySensorEntity):
