@@ -324,6 +324,53 @@ class TestAsyncUpdateData:
 
         assert ("login",) not in fake_manager.calls
 
+    async def test_platform_choice_is_remembered_between_updates(self, hass, fake_manager):
+        """The new-cloud-platform flag the client settles on is stored with
+        the tokens and handed back to the next update's client first."""
+        entry = _make_entry(hass)
+        coordinator = LKSystemCoordinator(hass, entry)
+        TOKEN_STORAGE[entry.entry_id] = {
+            "jwt": _make_token(3600),
+            "refresh": "stored-refresh",
+            "userid": "stored-user",
+            "nova": True,
+        }
+        seen = []
+
+        async def structure():
+            seen.append(fake_manager.use_nova)
+            fake_manager.use_nova = False  # nova failed, link2 answered
+            return True
+
+        fake_manager.get_user_structure = structure
+        with _patch_manager(fake_manager):
+            await coordinator._async_update_data()
+
+        assert seen == [True]
+        assert TOKEN_STORAGE[entry.entry_id]["nova"] is False
+
+    async def test_full_login_keeps_the_platform_choice(self, hass, fake_manager):
+        entry = _make_entry(hass)
+        coordinator = LKSystemCoordinator(hass, entry)
+        TOKEN_STORAGE[entry.entry_id] = {
+            "jwt": _make_token(-3600),
+            "refresh": "stored-refresh",
+            "userid": "stored-user",
+            "nova": True,
+        }
+        seen = []
+
+        async def structure():
+            seen.append(fake_manager.use_nova)
+            return True
+
+        fake_manager.get_user_structure = structure
+        with _patch_manager(fake_manager):
+            await coordinator._async_update_data()
+
+        assert seen == [True]
+        assert TOKEN_STORAGE[entry.entry_id]["nova"] is True
+
     async def test_expired_stored_token_triggers_login(self, hass, fake_manager):
         entry = _make_entry(hass)
         coordinator = LKSystemCoordinator(hass, entry)

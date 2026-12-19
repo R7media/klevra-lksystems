@@ -583,6 +583,7 @@ class LKSystemCoordinator(DataUpdateCoordinator[LkStructureResp]):
             if stored_jwt and is_token_valid(stored_jwt):
                 lk_inst.jwt_token = stored_jwt
                 lk_inst.refresh_token = stored_tokens.get("refresh")
+                lk_inst.userid = stored_tokens.get("userid", lk_inst.userid)
             else:
                 if not await lk_inst.login():
                     raise _LoginFailed()
@@ -591,7 +592,10 @@ class LKSystemCoordinator(DataUpdateCoordinator[LkStructureResp]):
                     "jwt": lk_inst.jwt_token,
                     "refresh": lk_inst.refresh_token,
                     "expiry": dt_util.utcnow().timestamp() + 3600,
+                    "userid": lk_inst.userid,
+                    "nova": bool(stored_tokens.get("nova")),
                 }
+            lk_inst.use_nova = bool(stored_tokens.get("nova"))
 
             yield lk_inst
 
@@ -1419,6 +1423,7 @@ class LKSystemCoordinator(DataUpdateCoordinator[LkStructureResp]):
                     lk_inst.jwt_token = stored_jwt
                     lk_inst.refresh_token = stored_tokens.get("refresh")
                     lk_inst.userid = stored_tokens.get("userid")
+                    lk_inst.use_nova = bool(stored_tokens.get("nova"))
                 else:
                     _LOGGER.info("No valid token, performing full login")
                     if not await lk_inst.login():
@@ -1434,13 +1439,19 @@ class LKSystemCoordinator(DataUpdateCoordinator[LkStructureResp]):
                         "expiry": dt_util.utcnow().timestamp()
                         + 3600,  # Assume 1 hour validity
                         "userid": lk_inst.userid,
+                        "nova": bool(stored_tokens.get("nova")),
                     }
+                    lk_inst.use_nova = bool(stored_tokens.get("nova"))
                     _LOGGER.info("New tokens obtained and stored")
 
                 # Step 2: Get user structure with device information
                 if not await lk_inst.get_user_structure():
                     _LOGGER.error("Failed to get user structure, abort update")
                     raise UpdateFailed("Unknown error get_user_structure")
+                # Remember which platform served the structure, so the next
+                # update asks it first.
+                if self._entry_id in TOKEN_STORAGE:
+                    TOKEN_STORAGE[self._entry_id]["nova"] = lk_inst.use_nova
 
                 # Initialize response structure. Every realestate on the
                 # account keeps its own entry - user_structure is the API's

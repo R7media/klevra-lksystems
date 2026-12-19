@@ -85,6 +85,7 @@ class FakeLKSystemsManager:
         self.jwt_token = None
         self.refresh_token = None
         self.userid = None
+        self.use_nova = False
         self.last_rate_limit_retry_after: float | None = None
 
         self.user_structure: list[dict] = []

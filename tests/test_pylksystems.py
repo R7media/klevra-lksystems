@@ -1461,3 +1461,107 @@ class TestRateLimitCooldownRemaining:
         assert pylksystems.rate_limit_cooldown_remaining() == pytest.approx(
             50, abs=1
         )
+
+
+NOVA_URL = pylksystems.LKSystemsManager.NOVA_CACHE_URL
+STRUCTURE = "service/users/user/user-123/structure/1"
+NOVA_STRUCTURE = NOVA_URL + "users/user/user-123/structure/1"
+
+
+class TestNovaCachePlatform:
+    """Accounts moved to LK's new cloud platform get an empty structure from
+    link2's service API; the new cache service answers the same paths
+    without the "service/" prefix and accepts the same token."""
+
+    def test_url_maps_only_service_reads_in_nova_mode(self, manager):
+        assert manager._url(STRUCTURE) == BASE_URL + STRUCTURE
+        manager.use_nova = True
+        assert manager._url(STRUCTURE) == NOVA_STRUCTURE
+        assert manager._url("auth/auth/login") == BASE_URL + "auth/auth/login"
+        assert manager._url("control/cubic/secure/c-1/valve/close") == (
+            BASE_URL + "control/cubic/secure/c-1/valve/close"
+        )
+
+    async def test_empty_link2_structure_moves_to_nova(self, manager):
+        manager.userid = "user-123"
+        api_response = [{"realestateId": "re-1", "cacheUpdated": 111}]
+        with aioresponses() as m:
+            m.get(BASE_URL + STRUCTURE, payload=[], status=200)
+            m.get(NOVA_STRUCTURE, payload=api_response, status=200)
+            async with manager:
+                result = await manager.get_user_structure()
+
+        assert result is True
+        assert manager.use_nova is True
+        assert manager.user_structure == api_response
+
+    async def test_nova_mode_reads_devices_from_nova(self, manager):
+        manager.use_nova = True
+        with aioresponses() as m:
+            m.get(NOVA_URL + "cubic/secure/c-1/measurement/0", payload={"x": 1}, status=200)
+            async with manager:
+                result = await manager.get_cubic_secure_measurement("c-1")
+
+        assert result is not False
+        assert (("GET", URL(NOVA_URL + "cubic/secure/c-1/measurement/0"))) in m.requests
+
+    async def test_nova_first_falls_back_to_link2_when_nova_fails(self, manager):
+        manager.userid = "user-123"
+        manager.use_nova = True
+        api_response = [{"realestateId": "re-1"}]
+        with aioresponses() as m:
+            m.get(NOVA_STRUCTURE, status=500)
+            m.get(BASE_URL + STRUCTURE, payload=api_response, status=200)
+            async with manager:
+                result = await manager.get_user_structure()
+
+        assert result is True
+        assert manager.use_nova is False
+        assert manager.user_structure == api_response
+
+    async def test_failed_link2_request_does_not_try_nova(self, manager):
+        manager.userid = "user-123"
+        with aioresponses() as m:
+            m.get(BASE_URL + STRUCTURE, status=500)
+            async with manager:
+                result = await manager.get_user_structure()
+
+        assert result is False
+        assert manager.use_nova is False
+        assert ("GET", URL(NOVA_STRUCTURE)) not in m.requests
+
+    async def test_empty_on_both_platforms_returns_false(self, manager, caplog):
+        manager.userid = "user-123"
+        with aioresponses() as m:
+            m.get(BASE_URL + STRUCTURE, payload=[], status=200)
+            m.get(NOVA_STRUCTURE, payload=[], status=200)
+            async with manager:
+                with caplog.at_level(logging.INFO):
+                    result = await manager.get_user_structure()
+
+        assert result is False
+        assert manager.use_nova is False and manager.user_structure is None
+        assert "User structure response was empty" in caplog.text
+
+    async def test_nova_log_line_has_no_identifiers(self, manager, caplog):
+        manager.userid = "user-123"
+        with aioresponses() as m:
+            m.get(BASE_URL + STRUCTURE, payload=[], status=200)
+            m.get(NOVA_STRUCTURE, payload=[{"realestateId": "re-1"}], status=200)
+            async with manager:
+                with caplog.at_level(logging.INFO):
+                    await manager.get_user_structure()
+
+        lines = [r.getMessage() for r in caplog.records if "new cloud platform" in r.getMessage()]
+        assert lines and all("user-123" not in x and "re-1" not in x for x in lines)
+
+    async def test_platform_that_answered_last_is_asked_first(self, manager):
+        manager.userid = "user-123"
+        manager.use_nova = True
+        with aioresponses() as m:
+            m.get(NOVA_STRUCTURE, payload=[{"realestateId": "re-1"}], status=200)
+            async with manager:
+                result = await manager.get_user_structure()
+
+        assert result is True and manager.use_nova is True
+        assert ("GET", URL(BASE_URL + STRUCTURE)) not in m.requests

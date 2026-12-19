@@ -261,6 +261,14 @@ class LKSystemsManager:
     """LKSystems manager."""
 
     BASE_URL = "https://link2.lk.nu/"
+    # LK's new cloud platform (rolled out from week 50/2026, MyLK 92.7). Accounts
+    # moved to it get an empty structure from link2's service API, while the
+    # new cache service answers the same paths without the "service/" prefix
+    # and accepts the same login token.
+    NOVA_CACHE_URL = (
+        "https://lk-cache-service-nova-production-fqa8abb6hmfbbtew"
+        ".swedencentral-01.azurewebsites.net/"
+    )
 
     def __init__(self, username, password) -> None:
         """Initialize the LK systems manager."""
@@ -270,6 +278,7 @@ class LKSystemsManager:
         self.username = username
         self.password = password
         self.userid = None
+        self.use_nova = False
         self.jwt_token = None
         self.refresh_token = None
         self._cubic_secure_measurement = None
@@ -313,14 +322,14 @@ class LKSystemsManager:
             # (e.g. set_device_temperature()) land here on the first 429.
             _LOGGER.warning(
                 "Rate limited (429) by LK Systems API. URL: %s",
-                self.BASE_URL + endpoint,
+                self._url(endpoint),
             )
             return False
 
         _LOGGER.error(
             "An error occurred during the request. URL: %s, Headers: %s. "
             "Error: %s: %s",
-            self.BASE_URL + endpoint,
+            self._url(endpoint),
             _redact_headers(headers),
             type(error).__name__,
             error,
@@ -338,6 +347,14 @@ class LKSystemsManager:
             "ocp-apim-subscription-key": "d2d308826cd14e7d92660b28bc7d859c",
         }
 
+    def _url(self, endpoint: str) -> str:
+        """Full URL for endpoint. In nova mode, service API reads go to the
+        new cache service with the "service/" prefix dropped; login and
+        control requests stay on link2."""
+        if self.use_nova and endpoint.startswith("service/"):
+            return self.NOVA_CACHE_URL + endpoint[len("service/"):]
+        return self.BASE_URL + endpoint
+
     async def _log_and_sleep(self, delay: float, message: str, *args) -> None:
         """Log a warning and wait out delay - the shared shape behind both
         a reactive 429 backoff and a pre-emptive shared-cooldown wait."""
@@ -349,7 +366,7 @@ class LKSystemsManager:
         await self._log_and_sleep(
             delay,
             "Rate limited (429) by LK Systems API, retrying %s in %.1fs (attempt %d/%d)",
-            self.BASE_URL + endpoint,
+            self._url(endpoint),
             delay,
             attempt + 1,
             RATE_LIMIT_MAX_RETRIES,
@@ -391,7 +408,7 @@ class LKSystemsManager:
         is treated like any other failed fetch and never touches the shared
         cooldown, which is real server-side state for whoever asks next.
         """
-        url = self.BASE_URL + endpoint
+        url = self._url(endpoint)
         self.last_rate_limit_retry_after = None
 
         async def attempt() -> tuple[bool, dict | None]:
@@ -466,7 +483,7 @@ class LKSystemsManager:
         return await self._request_with_retry(
             endpoint,
             lambda headers: self.session.get(
-                self.BASE_URL + endpoint, headers=headers
+                self._url(endpoint), headers=headers
             ),
             success_statuses=_GET_SUCCESS_STATUSES,
             parse_response=lambda response: response.json(),
@@ -478,7 +495,7 @@ class LKSystemsManager:
         return await self._request_with_retry(
             endpoint,
             lambda headers: self.session.post(
-                self.BASE_URL + endpoint, json=payload, headers=headers
+                self._url(endpoint), json=payload, headers=headers
             ),
             success_statuses=_POST_SUCCESS_STATUSES,
             parse_response=lambda response: response.json(content_type=None),
@@ -493,7 +510,7 @@ class LKSystemsManager:
             headers = {**self._get_headers()}
             # Define headers with the encoded credentials
             async with self.session.post(
-                self.BASE_URL + endpoint, json=payload, headers=headers
+                self._url(endpoint), json=payload, headers=headers
             ) as response:
                 data = await response.json()
                 if response.status == 200:
@@ -535,7 +552,7 @@ class LKSystemsManager:
                 if response.status == RATE_LIMIT_STATUS:
                     _LOGGER.warning(
                         "Rate limited (429) by LK Systems API on login. URL: %s",
-                        self.BASE_URL + endpoint,
+                        self._url(endpoint),
                     )
                     raise RateLimited("LK Systems rate-limited the login request")
 
@@ -591,22 +608,35 @@ class LKSystemsManager:
     async def get_user_structure(self):
         """Fetch user structure"""
         endpoint = f"service/users/user/{self.userid}/structure/1"
-        success, res = await self._get(endpoint)
-        if success:
-            if not res:
-                # Accounts with no devices/realestates registered get back
-                # an empty list rather than a missing structure.
-                _LOGGER.warning(
-                    "User structure response was empty - account has no "
-                    "devices or realestates registered"
-                )
-                self._user_structure = None
-                return False
-            # The response is a list of every realestate on the account,
-            # not just one - keep all of them so devices registered under
-            # a second property aren't dropped.
-            self._user_structure = res
-            return True
+        # Ask the platform that answered last time first. From link2, only an
+        # empty answer moves on to the new platform (an account moved there
+        # gets an empty list); a failed link2 request is not retried
+        # elsewhere, so rate limits and outages behave as before. From the new
+        # platform, a failed or empty answer falls back to link2.
+        empty = False
+        for nova in ((True, False) if self.use_nova else (False, True)):
+            self.use_nova = nova
+            success, res = await self._get(endpoint)
+            if success and res:
+                if nova:
+                    _LOGGER.info("User structure served by LK's new cloud platform")
+                # The response is a list of every realestate on the account,
+                # not just one - keep all of them so devices registered under
+                # a second property aren't dropped.
+                self._user_structure = res
+                return True
+            empty = empty or bool(success)
+            if not nova and not success:
+                break
+        self.use_nova = False
+        self._user_structure = None
+        if empty:
+            # Accounts with no devices/realestates registered get back
+            # an empty list rather than a missing structure.
+            _LOGGER.warning(
+                "User structure response was empty - account has no "
+                "devices or realestates registered"
+            )
         return False
 
     @property
@@ -692,7 +722,7 @@ class LKSystemsManager:
 
             _LOGGER.debug("Fetching detailed device information from API")
             async with self.session.get(
-                self.BASE_URL + endpoint, headers=headers
+                self._url(endpoint), headers=headers
             ) as response:
                 response.raise_for_status()
                 if response.status == 200:
@@ -761,7 +791,7 @@ class LKSystemsManager:
 
                 _LOGGER.error(
                     "Obtaining devices data from URL %s failed with status code %d",
-                    self.BASE_URL + endpoint,
+                    self._url(endpoint),
                     response.status,
                 )
                 # Even if API call fails, return True if we have devices from structure
@@ -802,7 +832,7 @@ class LKSystemsManager:
             }
 
             async with self.session.get(
-                self.BASE_URL + endpoint, headers=headers
+                self._url(endpoint), headers=headers
             ) as response:
                 response.raise_for_status()
                 if response.status == 200:
@@ -812,7 +842,7 @@ class LKSystemsManager:
 
                 _LOGGER.error(
                     "Obtaining hub devices from URL %s failed with status code %d",
-                    self.BASE_URL + endpoint,
+                    self._url(endpoint),
                     response.status,
                 )
                 return False
@@ -846,7 +876,7 @@ class LKSystemsManager:
             )
 
             async with self.session.get(
-                self.BASE_URL + endpoint, headers=headers
+                self._url(endpoint), headers=headers
             ) as response:
                 response.raise_for_status()
                 if response.status == 200:
@@ -861,7 +891,7 @@ class LKSystemsManager:
 
                 _LOGGER.error(
                     "Obtaining Arc Sense measurement from URL %s failed with status code %d",
-                    self.BASE_URL + endpoint,
+                    self._url(endpoint),
                     response.status,
                 )
                 return False
@@ -890,7 +920,7 @@ class LKSystemsManager:
             )
 
             async with self.session.get(
-                self.BASE_URL + endpoint, headers=headers
+                self._url(endpoint), headers=headers
             ) as response:
                 response.raise_for_status()
                 if response.status == 200:
@@ -905,7 +935,7 @@ class LKSystemsManager:
 
                 _LOGGER.error(
                     "Obtaining Arc Sense configuration from URL %s failed with status code %d",
-                    self.BASE_URL + endpoint,
+                    self._url(endpoint),
                     response.status,
                 )
                 return False
@@ -938,7 +968,7 @@ class LKSystemsManager:
             # _LOGGER.info("Fetching measurement data for device %s", device_identity)
 
             async with self.session.get(
-                self.BASE_URL + endpoint, headers=headers
+                self._url(endpoint), headers=headers
             ) as response:
                 response.raise_for_status()
                 if response.status == 200:
@@ -951,7 +981,7 @@ class LKSystemsManager:
 
                 _LOGGER.error(
                     "Obtaining device measurement from URL %s failed with status code %d",
-                    self.BASE_URL + endpoint,
+                    self._url(endpoint),
                     response.status,
                 )
                 return False
@@ -984,7 +1014,7 @@ class LKSystemsManager:
             _LOGGER.debug("Fetching configuration data for device %s", device_identity)
 
             async with self.session.get(
-                self.BASE_URL + endpoint, headers=headers
+                self._url(endpoint), headers=headers
             ) as response:
                 response.raise_for_status()
                 if response.status == 200:
@@ -993,7 +1023,7 @@ class LKSystemsManager:
 
                 _LOGGER.error(
                     "Obtaining device configuration from URL %s failed with status code %d",
-                    self.BASE_URL + endpoint,
+                    self._url(endpoint),
                     response.status,
                 )
                 return False
@@ -1020,7 +1050,7 @@ class LKSystemsManager:
             _LOGGER.debug("Fetching title data for device %s", device_identity)
 
             async with self.session.get(
-                self.BASE_URL + endpoint, headers=headers
+                self._url(endpoint), headers=headers
             ) as response:
                 response.raise_for_status()
                 if response.status == 200:
@@ -1032,7 +1062,7 @@ class LKSystemsManager:
 
                 _LOGGER.error(
                     "Obtaining device title from URL %s failed with status code %d",
-                    self.BASE_URL + endpoint,
+                    self._url(endpoint),
                     response.status,
                 )
                 return False
@@ -1099,7 +1129,7 @@ class LKSystemsManager:
                 )
 
                 async with self.session.post(
-                    self.BASE_URL + endpoint, json=update_data, headers=headers
+                    self._url(endpoint), json=update_data, headers=headers
                 ) as response:
                     response.raise_for_status()
                     if response.status == 200:
@@ -1144,7 +1174,7 @@ class LKSystemsManager:
             return {
                 "success": False,
                 "data": None,
-                "error": f"Request to {self.BASE_URL + endpoint} failed",
+                "error": f"Request to {self._url(endpoint)} failed",
             }
         return {"success": True, "data": response_data, "error": None}
 
