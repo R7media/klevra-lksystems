@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
+
 from homeassistant.components.climate import ATTR_CURRENT_TEMPERATURE
 from homeassistant.const import ATTR_TEMPERATURE
 from homeassistant.core import State
@@ -194,3 +196,45 @@ class TestThermostatDeviceRole:
             )
             is None
         )
+
+
+class TestNativeTemperatureNames:
+    """Home Assistant 2027.11 drops _attr_temperature_unit, current_temperature
+    and target_temperature for native_* names. The entity provides exactly one
+    set, chosen from what the running Home Assistant's ClimateEntity knows."""
+
+    def _reload(self):
+        import importlib
+
+        import custom_components.lksystems.climate as climate
+
+        return importlib.reload(climate)
+
+    def test_old_home_assistant_gets_the_old_names(self):
+        from homeassistant.components.climate import ClimateEntity
+
+        if hasattr(ClimateEntity, "native_current_temperature"):
+            pytest.skip("this Home Assistant already has native_* names")
+        cls = self._reload().LKThermostat
+        assert "current_temperature" in cls.__dict__ and "target_temperature" in cls.__dict__
+        assert "_attr_temperature_unit" in cls.__dict__
+        assert not any(n.startswith(("native_", "_attr_native_")) for n in cls.__dict__)
+
+    def test_new_home_assistant_gets_only_native_names(self, monkeypatch):
+        from homeassistant.components.climate import ClimateEntity
+
+        monkeypatch.setattr(ClimateEntity, "native_current_temperature", None, raising=False)
+        try:
+            cls = self._reload().LKThermostat
+            assert "native_current_temperature" in cls.__dict__ and "native_target_temperature" in cls.__dict__
+            assert "_attr_native_temperature_unit" in cls.__dict__
+            for vanha in ("current_temperature", "target_temperature", "_attr_temperature_unit"):
+                assert vanha not in cls.__dict__, vanha
+            entity = cls.__new__(cls)
+            entity._current_temperature_value = lambda: 19.5
+            entity._target_temperature_value = lambda: 21.0
+            assert entity.native_current_temperature == 19.5
+            assert entity.native_target_temperature == 21.0
+        finally:
+            monkeypatch.undo()
+            self._reload()

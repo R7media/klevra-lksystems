@@ -31,6 +31,10 @@ from .restore import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# Whether this Home Assistant reads climate temperatures from native_* names
+# (see LKThermostat's own comment).
+_NATIVE_TEMPERATURES = hasattr(ClimateEntity, "native_current_temperature")
+
 # Accounts differ in what deviceRole they report for a room thermostat.
 THERMOSTAT_DEVICE_ROLES = ("arc-tune", "arc-sense")
 
@@ -109,13 +113,45 @@ async def async_setup_entry(
 class LKThermostat(CoordinatorEntity, RestoreEntity, ClimateEntity):
     """LK Systems thermostat climate entity."""
 
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    # Home Assistant 2027.11 drops _attr_temperature_unit, current_temperature
+    # and target_temperature on climate entities in favour of native_* names
+    # (deprecation warning seen live). Older versions (hacs.json minimum
+    # 2025.1.1) only know the old names, so the class provides whichever set
+    # the running Home Assistant reads - never both.
+    if _NATIVE_TEMPERATURES:
+        _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
+    else:
+        _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE
     _attr_hvac_modes = [HVACMode.HEAT]
     _attr_min_temp = 5.0
     _attr_max_temp = 30.0
     _attr_target_temperature_step = 0.5
     _attr_has_entity_name = True
+
+    if _NATIVE_TEMPERATURES:
+
+        @property
+        def native_current_temperature(self) -> Optional[float]:
+            """Current temperature (Home Assistant with native_* names)."""
+            return self._current_temperature_value()
+
+        @property
+        def native_target_temperature(self) -> Optional[float]:
+            """Target temperature (Home Assistant with native_* names)."""
+            return self._target_temperature_value()
+
+    else:
+
+        @property
+        def current_temperature(self) -> Optional[float]:
+            """Current temperature (Home Assistant before native_* names)."""
+            return self._current_temperature_value()
+
+        @property
+        def target_temperature(self) -> Optional[float]:
+            """Target temperature (Home Assistant before native_* names)."""
+            return self._target_temperature_value()
 
     def __init__(
         self,
@@ -218,8 +254,7 @@ class LKThermostat(CoordinatorEntity, RestoreEntity, ClimateEntity):
         
         return False
     
-    @property
-    def current_temperature(self) -> Optional[float]:
+    def _current_temperature_value(self) -> Optional[float]:
         """Return the current temperature, falling back to the
         last-restored value if there's no live one."""
         value = self._live_current_temperature()
@@ -256,8 +291,7 @@ class LKThermostat(CoordinatorEntity, RestoreEntity, ClimateEntity):
         
         return None
     
-    @property
-    def target_temperature(self) -> Optional[float]:
+    def _target_temperature_value(self) -> Optional[float]:
         """Return the target temperature, falling back to the
         last-restored value if there's no live one."""
         value = self._live_target_temperature()
@@ -299,8 +333,8 @@ class LKThermostat(CoordinatorEntity, RestoreEntity, ClimateEntity):
         """Return the current HVAC action."""
         # We would need more data to determine if the system is actively heating
         # For now, we just return HEATING if the current temperature is below the target
-        current_temp = self.current_temperature
-        target_temp = self.target_temperature
+        current_temp = self._current_temperature_value()
+        target_temp = self._target_temperature_value()
         
         if current_temp is not None and target_temp is not None:
             if current_temp < target_temp:
