@@ -324,6 +324,45 @@ class TestGetUserStructure:
         assert result is False
         assert manager.user_structure is None
 
+    @pytest.mark.parametrize("content_type", ["text/plain", "text/html", "application/octet-stream"])
+    async def test_json_body_with_non_json_content_type_is_accepted(self, manager, content_type):
+        """The structure endpoint can answer 200 with a JSON body but a
+        non-JSON Content-Type. aiohttp's strict response.json() raised
+        ContentTypeError for that, so the structure fetch failed even though
+        the request succeeded.
+        """
+        manager.userid = "user-123"
+        api_response = [{"realestateId": "re-1", "cacheUpdated": 111}]
+
+        with aioresponses() as m:
+            m.get(
+                BASE_URL + "service/users/user/user-123/structure/1",
+                body=json.dumps(api_response),
+                content_type=content_type,
+                status=200,
+            )
+            async with manager:
+                result = await manager.get_user_structure()
+
+        assert result is True
+        assert manager.user_structure == api_response
+
+    async def test_non_json_body_returns_false(self, manager):
+        manager.userid = "user-123"
+
+        with aioresponses() as m:
+            m.get(
+                BASE_URL + "service/users/user/user-123/structure/1",
+                body="<html>maintenance</html>",
+                content_type="text/html",
+                status=200,
+            )
+            async with manager:
+                result = await manager.get_user_structure()
+
+        assert result is False
+        assert manager.user_structure is None
+
     async def test_request_failure_returns_false(self, manager):
         manager.userid = "user-123"
 

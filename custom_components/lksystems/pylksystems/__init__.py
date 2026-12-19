@@ -416,7 +416,14 @@ class LKSystemsManager:
                             response.raise_for_status()
                             if response.status in success_statuses:
                                 _clear_rate_limit(endpoint)
-                                return True, await parse_response(response)
+                                try:
+                                    return True, await parse_response(response)
+                                except ValueError:
+                                    _LOGGER.error(
+                                        "Response was not valid JSON (Content-Type %s)",
+                                        response.content_type,
+                                    )
+                                    return False, None
 
                             _LOGGER.error(
                                 "Request to URL %s failed with status code %d",
@@ -469,7 +476,9 @@ class LKSystemsManager:
                 self.BASE_URL + endpoint, headers=headers
             ),
             success_statuses=_GET_SUCCESS_STATUSES,
-            parse_response=lambda response: response.json(),
+            # content_type=None: the API can answer 200 with a JSON body but a
+            # non-JSON Content-Type, which the strict default rejects.
+            parse_response=lambda response: response.json(content_type=None),
             max_wait=max_wait,
         )
 
