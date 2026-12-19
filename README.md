@@ -1,5 +1,9 @@
 # Custom Home Assistant integration for LK Systems
 
+> **Klevran haara.** Tämä on Klevran ylläpitämä haara projektista [angoyd/ha-lksystems](https://github.com/angoyd/ha-lksystems) (MIT-lisenssi, alkuperäiset tekijät ja historia säilytetty). Klevran omat korjaukset tehdään tänne, eikä niitä lähetetä alkuperäiseen projektiin ilman erillistä päätöstä. Alkuperäisen projektin ohjeet alla pätevät sellaisinaan.
+>
+> *This is Klevra's fork of [angoyd/ha-lksystems](https://github.com/angoyd/ha-lksystems) (MIT, original authorship and history preserved).*
+
 [![hacs_badge](https://img.shields.io/badge/HACS-Default-41BDF5.svg?style=for-the-badge)](https://hacs.xyz)
 
 ## Summary
