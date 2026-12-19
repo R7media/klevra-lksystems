@@ -9,6 +9,7 @@ import asyncio
 from datetime import timedelta
 
 import pytest
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
@@ -202,13 +203,13 @@ async def test_two_cubic_secure_devices_get_independent_valves(
     assert hass.states.get(second_id).state == "closed"
 
 
-async def test_assumes_success_if_never_confirmed_within_the_max_retry_window(
+async def test_shows_unknown_if_never_confirmed_within_the_max_retry_window(
     hass, fake_manager
 ):
-    """HA already issued the write - if the cloud never confirms it within
-    VALVE_ACTION_MAX_RETRY_SECONDS, the entity shows the requested state
-    rather than getting stuck on "closing"/"opening" or reverting to the
-    stale pre-action reading."""
+    """A safety shutoff valve must not claim a state nobody confirmed: if
+    the cloud never confirms the write within VALVE_ACTION_MAX_RETRY_SECONDS,
+    the entity shows unknown - not the requested state, and not stuck on
+    "closing"/"opening"."""
     fake_manager.cubic_configuration_data = build_cubic_configuration(valve_state="open")
     await setup_entry(hass, fake_manager)
     valve_entity_id = entity_id(hass, "valve", _valve_unique_id(CUBIC_IDENTITY))
@@ -223,7 +224,53 @@ async def test_assumes_success_if_never_confirmed_within_the_max_retry_window(
         )
         await asyncio.sleep(0.3)  # comfortably past the (patched) tiny window
 
+    assert hass.states.get(valve_entity_id).state == "unknown"
+
+
+async def test_unknown_clears_once_lk_reports_the_requested_state(
+    hass, fake_manager
+):
+    """The unconfirmed close becomes "closed" as soon as a read shows it."""
+    fake_manager.cubic_configuration_data = build_cubic_configuration(valve_state="open")
+    await setup_entry(hass, fake_manager)
+    valve_entity_id = entity_id(hass, "valve", _valve_unique_id(CUBIC_IDENTITY))
+    coordinator = hass.data[DOMAIN][next(iter(hass.data[DOMAIN]))]
+    coordinator.valve_unconfirmed[CUBIC_IDENTITY] = True
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    assert hass.states.get(valve_entity_id).state == "unknown"
+
+    coordinator.data["cubic_devices"][CUBIC_IDENTITY]["configuration"]["valveState"] = "closed"
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
     assert hass.states.get(valve_entity_id).state == "closed"
+
+
+async def test_a_refused_command_raises_and_keeps_the_real_state(
+    hass, fake_manager
+):
+    """LK refusing the POST (pylksystems returns False) is an error the user
+    sees - never reported as issued, and the valve keeps its real reading."""
+    fake_manager.cubic_configuration_data = build_cubic_configuration(valve_state="open")
+    await setup_entry(hass, fake_manager)
+    valve_entity_id = entity_id(hass, "valve", _valve_unique_id(CUBIC_IDENTITY))
+    fake_manager.valve_write_result = False
+
+    with patch_all_managers(fake_manager), pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            "valve", "close_valve", {"entity_id": valve_entity_id}, blocking=True
+        )
+    await hass.async_block_till_done()
+
+    assert hass.states.get(valve_entity_id).state == "open"
+
+
+async def test_an_unrecognised_valve_state_is_unknown(hass, fake_manager):
+    """Anything but LK's own "open"/"closed" is unknown, never read as open."""
+    fake_manager.cubic_configuration_data = build_cubic_configuration(valve_state="error")
+    await setup_entry(hass, fake_manager)
+    valve_entity_id = entity_id(hass, "valve", _valve_unique_id(CUBIC_IDENTITY))
+    assert hass.states.get(valve_entity_id).state == "unknown"
 
 
 async def test_shows_opening_immediately_even_if_the_write_itself_is_slow(

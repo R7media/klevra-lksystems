@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.components.valve import ValveDeviceClass, ValveEntity, ValveEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -14,7 +15,7 @@ from . import (
     cubic_secure_configuration,
     cubic_secure_device_identities,
 )
-from .const import CUBIC_SECURE_VALVE_STATE_CLOSED, DOMAIN
+from .const import CUBIC_SECURE_VALVE_STATE_CLOSED, CUBIC_SECURE_VALVE_STATE_OPEN, DOMAIN
 from .services import close_valve_for_serial, open_valve_for_serial
 
 
@@ -68,9 +69,15 @@ class LKCubicSecureValve(CubicSecureEntityMixin, CoordinatorEntity[LKSystemCoord
         valve_state = cubic_secure_configuration(self.coordinator, self._device_identity).get(
             "valveState"
         )
-        if valve_state is None:
+        # Fail closed: an unrecognised value, or a write that was never
+        # confirmed, is unknown - never guessed as open or closed.
+        if valve_state not in (CUBIC_SECURE_VALVE_STATE_CLOSED, CUBIC_SECURE_VALVE_STATE_OPEN):
             return None
-        return valve_state == CUBIC_SECURE_VALVE_STATE_CLOSED
+        is_closed = valve_state == CUBIC_SECURE_VALVE_STATE_CLOSED
+        unconfirmed = self.coordinator.valve_unconfirmed.get(self._device_identity)
+        if unconfirmed is not None and unconfirmed != is_closed:
+            return None
+        return is_closed
 
     @property
     def is_opening(self) -> bool:
@@ -111,3 +118,9 @@ class LKCubicSecureValve(CubicSecureEntityMixin, CoordinatorEntity[LKSystemCoord
         self.coordinator.handle_valve_write_result(
             self._device_identity, expect_closed, write_succeeded
         )
+        if not write_succeeded:
+            raise HomeAssistantError(
+                "LK did not accept the command to "
+                + ("close" if expect_closed else "open")
+                + " the valve - see the log for the reason"
+            )

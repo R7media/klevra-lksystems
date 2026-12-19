@@ -154,6 +154,8 @@ class FakeLKSystemsManager:
         self.get_cubic_secure_pressure_test_reports_result = True
         self.cubic_secure_set_pressure_test_schedule_result = True
         self.cubic_secure_acknowledge_alarm_result = True
+        # What the real client returns from a valve open/close POST (False = LK refused it).
+        self.valve_write_result = True
         # Simulates a real fetch taking a while - e.g. pylksystems
         # honoring a long Retry-After from LK's own rate limiter, which
         # can take tens of seconds on a real device (confirmed live).
@@ -319,11 +321,13 @@ class FakeLKSystemsManager:
         if self.valve_write_delay:
             await asyncio.sleep(self.valve_write_delay)
         self.calls.append(("cubic_secure_close_valve", cubic_identity))
+        return self.valve_write_result
 
     async def cubic_secure_open_valve(self, cubic_identity):
         if self.valve_write_delay:
             await asyncio.sleep(self.valve_write_delay)
         self.calls.append(("cubic_secure_open_valve", cubic_identity))
+        return self.valve_write_result
 
     async def cubic_secure_acknowledge_alarm(self, cubic_identity):
         self.calls.append(("cubic_secure_acknowledge_alarm", cubic_identity))

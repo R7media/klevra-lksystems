@@ -46,6 +46,13 @@ async def _service_write_session(entry: ConfigEntry):
     password = entry.data.get(CONF_PASSWORD)
 
     async with LKSystemsManager(username, password) as lk_inst:
+        # Read from the same LK platform the regular poll last got answers
+        # from (stored by the coordinator) - otherwise a write's own
+        # confirmation read on an account moved to LK's new cloud platform
+        # would go to the old one and could see stale or empty data.
+        from . import TOKEN_STORAGE  # noqa: PLC0415 - avoids a circular import
+
+        lk_inst.use_nova = bool(TOKEN_STORAGE.get(entry.entry_id, {}).get("nova"))
         if not await lk_inst.login():
             _LOGGER.error("Failed to login, abort update")
             raise _ServiceLoginFailed("Failed to login")
@@ -144,7 +151,7 @@ async def acknowledge_alarm_for_serial(
         return False
 
 
-_ValveWrite = Callable[[LKSystemsManager, str], Awaitable[object]]
+_ValveWrite = Callable[[LKSystemsManager, str], Awaitable[bool]]
 
 
 async def _set_valve_state_for_serial(
@@ -171,7 +178,12 @@ async def _set_valve_state_for_serial(
         coordinator = hass.data[DOMAIN][entry.entry_id]
 
         async with _service_write_session(entry) as lk_inst:
-            await write(lk_inst, serial_number)
+            if not await write(lk_inst, serial_number):
+                # LK refused the command (the HTTP status is already logged
+                # by pylksystems) - never report it as issued, or the
+                # entity would go on to show a state nobody confirmed.
+                _LOGGER.error("%s valve %s was not accepted by LK", action, serial_number)
+                return False
             await coordinator.force_cubic_secure_configuration_update_with_client(
                 lk_inst, serial_number
             )
@@ -216,7 +228,7 @@ async def open_valve_for_serial(
 
     async def acknowledge_any_alarm_then_open(
         lk_inst: LKSystemsManager, serial: str
-    ) -> None:
+    ) -> bool:
         coordinator = hass.data[DOMAIN][entry.entry_id]
         if cubic_secure_alarm_awaits_acknowledgement(
             coordinator, serial
@@ -225,7 +237,7 @@ async def open_valve_for_serial(
                 "Acknowledging the leak alarm for %s failed, opening the valve anyway",
                 serial,
             )
-        await lk_inst.cubic_secure_open_valve(serial)
+        return await lk_inst.cubic_secure_open_valve(serial)
 
     return await _set_valve_state_for_serial(
         hass, entry, serial_number, "Opening", acknowledge_any_alarm_then_open

@@ -441,6 +441,14 @@ class LKSystemCoordinator(DataUpdateCoordinator[LkStructureResp]):
         # the way.
         self.valve_action_pending: dict[str, bool] = {}
 
+        # Device identities whose last open/close write was issued but never
+        # confirmed by a read within VALVE_ACTION_MAX_RETRY_SECONDS, mapped
+        # to the state that write asked for. valve.py's is_closed reports
+        # None (unknown) for these until a read shows the requested state or
+        # a new write starts - a safety shutoff valve must never be shown
+        # closed (or open) on an assumption.
+        self.valve_unconfirmed: dict[str, bool] = {}
+
         # Device identities queued for a cache-bypassing fetch on the
         # coordinator's next update, via async_request_forced_refresh()
         # below. A set rather than a single overwritable value, so two
@@ -901,6 +909,7 @@ class LKSystemCoordinator(DataUpdateCoordinator[LkStructureResp]):
         tracking this at all matters.
         """
         self._cancel_valve_action_confirmation(device_identity)
+        self.valve_unconfirmed.pop(device_identity, None)
         self.valve_action_pending[device_identity] = expect_closed
         self.async_update_listeners()
 
@@ -977,26 +986,16 @@ class LKSystemCoordinator(DataUpdateCoordinator[LkStructureResp]):
             )
 
         def _give_up() -> None:
-            # HA already issued the write - assume it succeeded rather
-            # than leave the entity showing a stale pre-action reading
-            # for longer than VALVE_ACTION_MAX_RETRY_SECONDS. Wrong only
-            # if the write itself failed downstream of a successful API
-            # call, in which case the next regular poll corrects it.
-            configuration = self.data["cubic_devices"][device_identity].get(
-                "configuration"
-            )
-            if configuration is not None:
-                configuration["valveState"] = (
-                    CUBIC_SECURE_VALVE_STATE_CLOSED
-                    if expect_closed
-                    else CUBIC_SECURE_VALVE_STATE_OPEN
-                )
+            # Never assume the write worked: LK may have refused it
+            # downstream, or the device may not have picked it up yet.
+            # The entity shows unknown (valve_unconfirmed) until a read
+            # confirms the requested state - fail closed for a safety valve.
+            self.valve_unconfirmed[device_identity] = expect_closed
             self._resolve_valve_action(device_identity)
-            _LOGGER.debug(
-                "Giving up on confirming valve %s reached the requested "
-                "state after %ss - assuming it did, the regular poll "
-                "will correct this if not",
-                device_identity,
+            _LOGGER.warning(
+                "Could not confirm the valve was %s within %ss - showing its "
+                "state as unknown until LK reports it",
+                "closed" if expect_closed else "opened",
                 VALVE_ACTION_MAX_RETRY_SECONDS,
             )
 

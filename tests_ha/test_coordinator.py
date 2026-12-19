@@ -1004,9 +1004,10 @@ class TestValveStateConfirmation:
 
     async def test_gives_up_after_the_max_retry_window(self, hass, fake_manager):
         """A safety cap for if the valve never reports the expected state
-        (e.g. it's jammed, or offline) - assumes the write succeeded
-        (HA already issued it) rather than retrying forever or leaving
-        the entity showing the stale pre-action reading."""
+        (e.g. it's jammed, offline, or LK dropped the command) - stops
+        retrying, but never invents the requested state: the last real
+        reading is kept and the device is marked unconfirmed, so the
+        valve entity shows unknown instead of a guess."""
         coordinator = await _valve_action_coordinator(hass, fake_manager)
         fake_manager.cubic_configurations_by_device[CUBIC_IDENTITY] = (
             build_cubic_configuration(valve_state="open")
@@ -1017,15 +1018,26 @@ class TestValveStateConfirmation:
             coordinator._schedule_valve_state_confirmation(CUBIC_IDENTITY, True)
             await asyncio.sleep(0.3)  # comfortably past the (patched) tiny window
 
-        # Never confirmed by the cloud - shows the requested state anyway
-        # - but no retry left pending (the test's own teardown would fail
-        # on a lingering timer if one were).
+        # Never confirmed by the cloud - the reading stays what LK reported,
+        # no retry is left pending (the test's own teardown would fail on a
+        # lingering timer if one were), and the close is flagged unconfirmed.
         assert (
             coordinator.data["cubic_devices"][CUBIC_IDENTITY]["configuration"][
                 "valveState"
             ]
-            == "closed"
+            == "open"
         )
+        assert coordinator.valve_unconfirmed == {CUBIC_IDENTITY: True}
+        assert CUBIC_IDENTITY not in coordinator.valve_action_pending
+
+    async def test_a_new_write_clears_the_unconfirmed_flag(self, hass, fake_manager):
+        """Starting another open/close drops an earlier unconfirmed flag -
+        the new write gets its own confirmation."""
+        coordinator = await _valve_action_coordinator(hass, fake_manager)
+        coordinator.valve_unconfirmed[CUBIC_IDENTITY] = True
+        coordinator.mark_valve_action_pending(CUBIC_IDENTITY, False)
+        assert CUBIC_IDENTITY not in coordinator.valve_unconfirmed
+        coordinator.clear_valve_action_pending(CUBIC_IDENTITY)
 
     async def test_marks_the_device_pending_as_soon_as_scheduled(
         self, hass, fake_manager
@@ -1123,12 +1135,15 @@ class TestValveStateConfirmation:
             await asyncio.sleep(0.3)
 
         assert CUBIC_IDENTITY not in coordinator.valve_action_pending
+        # Abandoned unconfirmed: the reading is not invented, the close is
+        # flagged unconfirmed (the valve entity shows unknown).
         assert (
             coordinator.data["cubic_devices"][CUBIC_IDENTITY]["configuration"][
                 "valveState"
             ]
-            == "closed"
+            == "open"
         )
+        assert coordinator.valve_unconfirmed == {CUBIC_IDENTITY: True}
 
 
 class TestAsyncRequestForcedRefresh:

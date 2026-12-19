@@ -269,6 +269,39 @@ class TestValveActionForSerial:
         ) in fake_manager.calls
 
 
+    async def test_a_refused_write_is_not_reported_as_issued(
+        self, hass, fake_manager
+    ):
+        """LK refusing the POST (the client returns False) must not count as
+        an issued write, and no confirmation read is made for it."""
+        entry, _ = await _setup_entry_and_get_cubic_device(hass, fake_manager)
+        fake_manager.calls.clear()
+        fake_manager.valve_write_result = False
+
+        with patch_all_managers(fake_manager):
+            result = await close_valve_for_serial(hass, entry, CUBIC_IDENTITY)
+
+        assert result is False
+        assert not any(c[0] == "get_cubic_secure_configuration" for c in fake_manager.calls)
+
+    @pytest.mark.parametrize("nova", [True, False])
+    async def test_write_session_uses_the_platform_the_poll_last_used(
+        self, hass, fake_manager, nova
+    ):
+        """The write and its confirmation read go to the LK platform the
+        coordinator stored (TOKEN_STORAGE "nova"), not always the old one."""
+        from custom_components.lksystems import TOKEN_STORAGE
+
+        entry, _ = await _setup_entry_and_get_cubic_device(hass, fake_manager)
+        TOKEN_STORAGE.setdefault(entry.entry_id, {})["nova"] = nova
+        fake_manager.use_nova = not nova
+
+        with patch_all_managers(fake_manager):
+            await close_valve_for_serial(hass, entry, CUBIC_IDENTITY)
+
+        assert fake_manager.use_nova is nova
+
+
 class TestAcknowledgeAlarmForSerial:
     """Direct tests for acknowledge_alarm_for_serial (see
     TestValveActionForSerial's own docstring for why - same reasoning)."""
