@@ -29,6 +29,35 @@ def _redact_headers(headers: dict) -> dict:
         key: _REDACTED if key.lower() in _SENSITIVE_HEADERS else value
         for key, value in headers.items()
     }
+
+
+# Claims that carry the account's userid in LK's access token, most specific
+# first.
+_USERID_TOKEN_CLAIMS = ("userId", "userid", "sub", "oid")
+
+
+def _userid_from_access_token(access_token: str | None) -> str | None:
+    """Read the account's userid from the access token's payload.
+
+    The signature is not verified - the token came straight from LK's login
+    response over TLS, and the userid only selects which account's data to
+    request with that same token.
+    """
+    try:
+        payload_part = access_token.split(".")[1]
+        padded = payload_part + "=" * (-len(payload_part) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(padded))
+    except (AttributeError, IndexError, ValueError):
+        return None
+    if not isinstance(claims, dict):
+        return None
+    for claim in _USERID_TOKEN_CLAIMS:
+        value = claims.get(claim)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
 # aiohttp defaults to a 300s total timeout when none is set. That lets one
 # slow/unresponsive LK API call stall an entire coordinator update for up to
 # 5 minutes before it even fails - fail fast instead.
@@ -474,6 +503,17 @@ class LKSystemsManager:
                     success, userid_data = await self._get("auth/auth/user")
                     if success:
                         self.userid = userid_data["userId"]
+                        return True
+
+                    userid_in_token = _userid_from_access_token(self.jwt_token)
+                    if userid_in_token:
+                        _LOGGER.warning(
+                            "Could not obtain the account's userid from "
+                            "%sauth/auth/user; userid obtained from the access "
+                            "token instead.",
+                            self.BASE_URL,
+                        )
+                        self.userid = userid_in_token
                         return True
 
                     _LOGGER.error(

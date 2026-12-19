@@ -8,6 +8,8 @@ merge/dedupe, error handling) without ever hitting the real LK Systems API.
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import logging
 from unittest.mock import AsyncMock, patch
 
@@ -19,6 +21,16 @@ from yarl import URL
 import pylksystems
 
 BASE_URL = "https://link2.lk.nu/"
+
+
+def _unsigned_jwt(claims: dict) -> str:
+    """A JWT-shaped token carrying claims - the client only reads the
+    payload and never verifies the signature, so none is needed."""
+
+    def encode(part: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(part).encode()).decode().rstrip("=")
+
+    return f"{encode({'alg': 'none'})}.{encode(claims)}.signature"
 
 
 @pytest.fixture
@@ -120,6 +132,92 @@ class TestLogin:
         messages = [record.getMessage() for record in caplog.records]
         assert any(BASE_URL + "auth/auth/user" in msg for msg in messages)
         assert not any(BASE_URL + "auth/auth/login" in msg for msg in messages)
+
+    async def test_userid_falls_back_to_access_token_claim_when_lookup_is_rejected(
+        self, manager, caplog
+    ):
+        """LK can accept the login and still answer the userid lookup with
+        401 on every attempt - the account's userid is also carried in the
+        access token itself, so the login must not depend on that lookup.
+        """
+        token = _unsigned_jwt({"userId": "user-in-token", "exp": 9999999999})
+        with aioresponses() as m:
+            m.post(
+                BASE_URL + "auth/auth/login",
+                payload={"accessToken": token, "refreshToken": "refresh-123"},
+                status=200,
+            )
+            m.get(BASE_URL + "auth/auth/user", payload={}, status=401)
+            async with manager:
+                with caplog.at_level(logging.DEBUG):
+                    result = await manager.login()
+
+        assert result is True
+        assert manager.userid == "user-in-token"
+        assert "obtained from the access token" in caplog.text
+        assert token not in caplog.text
+        assert "user-in-token" not in caplog.text
+
+    @pytest.mark.parametrize("claim", ["userId", "userid", "sub", "oid"])
+    async def test_userid_fallback_accepts_known_claims(self, manager, claim):
+        token = _unsigned_jwt({claim: "user-in-token"})
+        with aioresponses() as m:
+            m.post(
+                BASE_URL + "auth/auth/login",
+                payload={"accessToken": token, "refreshToken": "refresh-123"},
+                status=200,
+            )
+            m.get(BASE_URL + "auth/auth/user", payload={}, status=401)
+            async with manager:
+                result = await manager.login()
+
+        assert result is True
+        assert manager.userid == "user-in-token"
+
+    async def test_userid_lookup_is_preferred_over_the_token_claim(self, manager):
+        token = _unsigned_jwt({"userId": "user-in-token"})
+        with aioresponses() as m:
+            m.post(
+                BASE_URL + "auth/auth/login",
+                payload={"accessToken": token, "refreshToken": "refresh-123"},
+                status=200,
+            )
+            m.get(
+                BASE_URL + "auth/auth/user",
+                payload={"userId": "user-from-lookup"},
+                status=200,
+            )
+            async with manager:
+                assert await manager.login() is True
+
+        assert manager.userid == "user-from-lookup"
+
+    @pytest.mark.parametrize(
+        "access_token",
+        [
+            "not-a-jwt",
+            "a.!!!.c",
+            "a." + base64.urlsafe_b64encode(b"[1, 2]").decode().rstrip("=") + ".c",
+            _unsigned_jwt({"name": "no userid claim"}),
+            _unsigned_jwt({"userId": ""}),
+            _unsigned_jwt({"userId": 42}),
+        ],
+    )
+    async def test_userid_lookup_failure_without_usable_token_claim_returns_false(
+        self, manager, access_token
+    ):
+        with aioresponses() as m:
+            m.post(
+                BASE_URL + "auth/auth/login",
+                payload={"accessToken": access_token, "refreshToken": "refresh-123"},
+                status=200,
+            )
+            m.get(BASE_URL + "auth/auth/user", payload={}, status=401)
+            async with manager:
+                result = await manager.login()
+
+        assert result is False
+        assert manager.userid is None
 
     async def test_connection_error_is_handled(self, manager):
         with aioresponses() as m:
