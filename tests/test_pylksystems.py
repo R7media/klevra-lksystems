@@ -1465,7 +1465,7 @@ class TestRateLimitCooldownRemaining:
 
 NOVA_URL = pylksystems.LKSystemsManager.NOVA_CACHE_URL
 STRUCTURE = "service/users/user/user-123/structure/1"
-NOVA_STRUCTURE = NOVA_URL + "users/user/user-123/structure/1"
+NOVA_STRUCTURE = NOVA_URL + "users/user/user-123/structure/false"
 NOVA_CONTROL = pylksystems.LKSystemsManager.NOVA_CONTROL_URL
 
 
@@ -1479,6 +1479,21 @@ class TestNovaCachePlatform:
         manager.use_nova = True
         assert manager._url(STRUCTURE) == NOVA_STRUCTURE
         assert manager._url("auth/auth/login") == BASE_URL + "auth/auth/login"
+
+    def test_nova_flag_segments_use_the_captured_boolean_spelling(self, manager):
+        """MyLK's own capture and a live diagnosis of a moved account: the new
+        cache service spells the trailing 1/0 flag as true/false
+        (cubic/secure/{serial}/measurement/true) and answers the user structure
+        only at .../structure/false (200 with the realestate list), while the
+        link2 spelling is not served there."""
+        manager.use_nova = True
+        assert manager._url("service/cubic/secure/c-1/measurement/1") == NOVA_URL + "cubic/secure/c-1/measurement/true"
+        assert manager._url("service/cubic/secure/c-1/measurement/0") == NOVA_URL + "cubic/secure/c-1/measurement/false"
+        assert manager._url("service/cubic/detector/d-1/measurement/1") == NOVA_URL + "cubic/detector/d-1/measurement/true"
+        assert manager._url("service/cubic/secure/c-1/configuration/0") == NOVA_URL + "cubic/secure/c-1/configuration/false"
+        assert manager._url("service/users/user/user-123/structure/1") == NOVA_URL + "users/user/user-123/structure/false"
+        manager.use_nova = False
+        assert manager._url("service/cubic/secure/c-1/measurement/1") == BASE_URL + "service/cubic/secure/c-1/measurement/1"
 
     def test_captured_valve_commands_go_to_device_control_in_nova_mode(self, manager):
         """Captured 19.12.2026: POST cubic/secure/{serial}/valve/open|close on
@@ -1508,13 +1523,13 @@ class TestNovaCachePlatform:
         subscription key and an empty JSON body."""
         manager.use_nova = True
         with aioresponses() as m:
-            m.get(NOVA_URL + "cubic/secure/c-1/measurement/0", payload={"x": 1}, status=200)
+            m.get(NOVA_URL + "cubic/secure/c-1/measurement/false", payload={"x": 1}, status=200)
             m.post(NOVA_CONTROL + "cubic/secure/c-1/valve/close", status=200)
             async with manager:
                 await manager.get_cubic_secure_measurement("c-1")
                 assert await manager.cubic_secure_close_valve("c-1") is True
 
-        luku = m.requests[("GET", URL(NOVA_URL + "cubic/secure/c-1/measurement/0"))][0].kwargs
+        luku = m.requests[("GET", URL(NOVA_URL + "cubic/secure/c-1/measurement/false"))][0].kwargs
         komento = m.requests[("POST", URL(NOVA_CONTROL + "cubic/secure/c-1/valve/close"))][0].kwargs
         assert komento["headers"]["authorization"] == luku["headers"]["authorization"]
         assert komento["headers"]["authorization"] == f"Bearer {manager.jwt_token}"
@@ -1545,12 +1560,12 @@ class TestNovaCachePlatform:
     async def test_nova_mode_reads_devices_from_nova(self, manager):
         manager.use_nova = True
         with aioresponses() as m:
-            m.get(NOVA_URL + "cubic/secure/c-1/measurement/0", payload={"x": 1}, status=200)
+            m.get(NOVA_URL + "cubic/secure/c-1/measurement/false", payload={"x": 1}, status=200)
             async with manager:
                 result = await manager.get_cubic_secure_measurement("c-1")
 
         assert result is not False
-        assert (("GET", URL(NOVA_URL + "cubic/secure/c-1/measurement/0"))) in m.requests
+        assert (("GET", URL(NOVA_URL + "cubic/secure/c-1/measurement/false"))) in m.requests
 
     async def test_nova_first_falls_back_to_link2_when_nova_fails(self, manager):
         manager.userid = "user-123"

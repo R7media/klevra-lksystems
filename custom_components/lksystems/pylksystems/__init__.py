@@ -360,13 +360,27 @@ class LKSystemsManager:
             "ocp-apim-subscription-key": "d2d308826cd14e7d92660b28bc7d859c",
         }
 
+    NOVA_USER_STRUCTURE = re.compile(r"users/user/[^/]+/structure/[01]")
+    NOVA_FLAG = re.compile(r"/([01])$")
+
+    @classmethod
+    def _nova_path(cls, path: str) -> str:
+        """The new cache service spells link2's trailing 1/0 flag as
+        true/false (MyLK's capture: cubic/secure/{serial}/measurement/true),
+        and serves the user structure only as .../structure/false (200 with
+        the realestate list in a live diagnosis of a moved account). The
+        link2 spelling would get the account an empty or missing answer."""
+        if cls.NOVA_USER_STRUCTURE.fullmatch(path):
+            return path[:-1] + "false"
+        return cls.NOVA_FLAG.sub(lambda m: "/true" if m.group(1) == "1" else "/false", path)
+
     def _url(self, endpoint: str) -> str:
         """Full URL for endpoint. In nova mode, service API reads go to the
         new cache service with the "service/" prefix dropped, and captured
         valve commands go to the device-control service; login and every
         other control request stay on link2."""
         if self.use_nova and endpoint.startswith("service/"):
-            return self.NOVA_CACHE_URL + endpoint[len("service/"):]
+            return self.NOVA_CACHE_URL + self._nova_path(endpoint[len("service/"):])
         if self.use_nova:
             verified = self.NOVA_CONTROL_VERIFIED.fullmatch(endpoint)
             if verified:
